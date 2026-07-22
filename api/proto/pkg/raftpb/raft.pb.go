@@ -37,6 +37,8 @@ const (
 	MessageType_HANDSHAKE             MessageType = 10 // 用于传输层握手，无消息体
 	MessageType_READ_INDEX_REQ        MessageType = 11
 	MessageType_READ_INDEX_RESP       MessageType = 12
+	MessageType_PRE_VOTE_REQ          MessageType = 13
+	MessageType_PRE_VOTE_RESP         MessageType = 14
 )
 
 // Enum value maps for MessageType.
@@ -55,6 +57,8 @@ var (
 		10: "HANDSHAKE",
 		11: "READ_INDEX_REQ",
 		12: "READ_INDEX_RESP",
+		13: "PRE_VOTE_REQ",
+		14: "PRE_VOTE_RESP",
 	}
 	MessageType_value = map[string]int32{
 		"UNSPECIFIED":           0,
@@ -70,6 +74,8 @@ var (
 		"HANDSHAKE":             10,
 		"READ_INDEX_REQ":        11,
 		"READ_INDEX_RESP":       12,
+		"PRE_VOTE_REQ":          13,
+		"PRE_VOTE_RESP":         14,
 	}
 )
 
@@ -165,7 +171,7 @@ type RaftMessage struct {
 	Type  MessageType            `protobuf:"varint,1,opt,name=type,proto3,enum=raftpb.MessageType" json:"type,omitempty"`
 	From  uint64                 `protobuf:"varint,2,opt,name=from,proto3" json:"from,omitempty"` // 发送者节点 ID
 	To    uint64                 `protobuf:"varint,3,opt,name=to,proto3" json:"to,omitempty"`     // 接收者节点 ID
-	Term  uint64                 `protobuf:"varint,4,opt,name=term,proto3" json:"term,omitempty"` // 发送者任期
+	Term  uint64                 `protobuf:"varint,4,opt,name=term,proto3" json:"term,omitempty"` // 发送者任期；PreVote 消息中为准备竞选的任期
 	// Types that are valid to be assigned to Body:
 	//
 	//	*RaftMessage_AppendReq
@@ -1266,7 +1272,7 @@ const file_raft_proto_rawDesc = "" +
 	"\x04vote\x18\x02 \x01(\x04R\x04vote\x12!\n" +
 	"\fcommit_index\x18\x03 \x01(\x04R\vcommitIndex\"!\n" +
 	"\tConfState\x12\x14\n" +
-	"\x05nodes\x18\x01 \x03(\x04R\x05nodes*\xfe\x01\n" +
+	"\x05nodes\x18\x01 \x03(\x04R\x05nodes*\xa3\x02\n" +
 	"\vMessageType\x12\x0f\n" +
 	"\vUNSPECIFIED\x10\x00\x12\x0e\n" +
 	"\n" +
@@ -1282,7 +1288,9 @@ const file_raft_proto_rawDesc = "" +
 	"\tHANDSHAKE\x10\n" +
 	"\x12\x12\n" +
 	"\x0eREAD_INDEX_REQ\x10\v\x12\x13\n" +
-	"\x0fREAD_INDEX_RESP\x10\f2N\n" +
+	"\x0fREAD_INDEX_RESP\x10\f\x12\x10\n" +
+	"\fPRE_VOTE_REQ\x10\r\x12\x11\n" +
+	"\rPRE_VOTE_RESP\x10\x0e2N\n" +
 	"\rRaftTransport\x12=\n" +
 	"\rStreamMessage\x12\x13.raftpb.RaftMessage\x1a\x13.raftpb.RaftMessage(\x010\x01B9Z7github.com/DecarbonizedGlucose/rkv/api/proto/pkg/raftpbb\x06proto3"
 

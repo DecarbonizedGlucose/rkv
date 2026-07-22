@@ -28,13 +28,15 @@ enum MessageType {
     HANDSHAKE             = 10; // 用于传输层握手，无消息体
     READ_INDEX_REQ        = 11;
     READ_INDEX_RESP       = 12;
+    PRE_VOTE_REQ          = 13;
+    PRE_VOTE_RESP         = 14;
 }
 
 message RaftMessage {
     MessageType type        = 1;
     uint64      from        = 2; // 发送者节点 ID
     uint64      to          = 3; // 接收者节点 ID
-    uint64      term        = 4; // 发送者任期
+    uint64      term        = 4; // 发送者任期；PreVote 消息中为准备竞选的任期
 
     oneof body {
         AppendEntriesRequest    append_req     = 10;

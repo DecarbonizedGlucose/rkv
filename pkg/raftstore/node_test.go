@@ -241,7 +241,16 @@ func TestLeaderReadPermitIsNotStarvedByFollowerReadIndex(t *testing.T) {
 	n, tr, _, cleanup := newTestNodeWithTick(t, 1, []uint64{1, 2, 3}, 100*time.Millisecond)
 	defer cleanup()
 
-	vote := waitSentMessage(t, tr, 3*time.Second, func(msg *raftpb.RaftMessage) bool {
+	preVote := waitSentMessage(t, tr, 3*time.Second, func(msg *raftpb.RaftMessage) bool {
+		return msg.Type == raftpb.MessageType_PRE_VOTE_REQ && msg.To == 2
+	})
+	tr.recvCh <- &raftpb.RaftMessage{
+		From: 2, To: 1, Term: preVote.Term, Type: raftpb.MessageType_PRE_VOTE_RESP,
+		Body: &raftpb.RaftMessage_VoteResp{VoteResp: &raftpb.RequestVoteResponse{
+			Term: preVote.Term, VoteGranted: true, VoterId: 2,
+		}},
+	}
+	vote := waitSentMessage(t, tr, time.Second, func(msg *raftpb.RaftMessage) bool {
 		return msg.Type == raftpb.MessageType_REQUEST_VOTE_REQ && msg.To == 2
 	})
 	tr.recvCh <- &raftpb.RaftMessage{

@@ -8,6 +8,7 @@ type stateType int
 
 const (
 	stateFollower = iota
+	statePreCandidate
 	stateCandidate
 	stateLeader
 )
@@ -16,6 +17,8 @@ func (s stateType) str() string {
 	switch s {
 	case stateFollower:
 		return "Follower"
+	case statePreCandidate:
+		return "PreCandidate"
 	case stateCandidate:
 		return "Candidate"
 	case stateLeader:

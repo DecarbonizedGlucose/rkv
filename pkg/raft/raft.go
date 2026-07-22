@@ -20,6 +20,8 @@ type Raft struct {
 
 	prs   map[uint64]*Progress
 	votes map[uint64]bool
+	// preVoteTerm 是当前预选举所探测的任期。预选举不会修改 HardState。
+	preVoteTerm uint64
 
 	msgs []*raftpb.RaftMessage // 待发送的消息
 
@@ -114,12 +116,11 @@ func (r *Raft) tick() {
 			}
 			r.step(msg) // local message, 直接发给自己处理
 		}
-	case stateCandidate, stateFollower:
+	case statePreCandidate, stateCandidate, stateFollower:
 		r.electionElapsed++
 		if r.electionElapsed >= r.randomizedElectionTimeout {
 			r.electionElapsed = 0
 			r.resetRandomizedElectionTimeout()
-			//r.startElection()
 			msg := &raftpb.RaftMessage{
 				Type: raftpb.MessageType_HUP,
 			}
@@ -132,6 +133,7 @@ func (r *Raft) becomeFollower(term, leader_id uint64) {
 	r.state = stateFollower
 	r.leader_id = leader_id
 	r.electionElapsed = 0
+	r.preVoteTerm = 0
 
 	if term > r.hardState.Term {
 		r.hardState.Term = term
@@ -140,10 +142,19 @@ func (r *Raft) becomeFollower(term, leader_id uint64) {
 	r.abortQuorum()
 }
 
+func (r *Raft) becomePreCandidate() {
+	r.state = statePreCandidate
+	r.leader_id = 0
+	r.electionElapsed = 0
+	r.preVoteTerm = r.hardState.Term + 1
+	r.votes = map[uint64]bool{r.id: true}
+}
+
 func (r *Raft) becomeCandidate() {
 	r.state = stateCandidate
 	r.leader_id = 0
 	r.electionElapsed = 0
+	r.preVoteTerm = 0
 	r.hardState.Term++
 	r.hardState.Vote = r.id
 	r.votes = map[uint64]bool{r.id: true}
@@ -155,6 +166,7 @@ func (r *Raft) becomeLeader() {
 	r.state = stateLeader
 	r.leader_id = r.id
 	r.electionElapsed = 0
+	r.preVoteTerm = 0
 	r.nextQuorumRound = 0
 
 	for _, pr := range r.prs {
@@ -194,15 +206,17 @@ func (r *Raft) step(m *raftpb.RaftMessage) error {
 		return nil
 	}
 
-	// 通用term守卫，收到更高term马上降级
-	if m.Term > r.hardState.Term {
+	// PreVote 的 term 是准备竞选的未来任期，不代表发送方已经进入该任期。
+	// 只有正式 Raft 消息中的更高 term 才能推进 HardState 并使当前节点降级。
+	isPreVote := m.Type == raftpb.MessageType_PRE_VOTE_REQ || m.Type == raftpb.MessageType_PRE_VOTE_RESP
+	if !isPreVote && m.Term > r.hardState.Term {
 		r.becomeFollower(m.Term, 0) // 允许暂时未知 Leader
 	}
 
 	switch m.Type {
 	case raftpb.MessageType_HUP:
 		if r.state != stateLeader {
-			r.startElection()
+			r.startPreVote()
 		}
 
 	case raftpb.MessageType_HEARTBEAT:
@@ -227,6 +241,12 @@ func (r *Raft) step(m *raftpb.RaftMessage) error {
 
 	case raftpb.MessageType_REQUEST_VOTE_RESP:
 		r.handleRequestVoteResponse(m)
+
+	case raftpb.MessageType_PRE_VOTE_REQ:
+		r.handlePreVote(m)
+
+	case raftpb.MessageType_PRE_VOTE_RESP:
+		r.handlePreVoteResponse(m)
 
 	case raftpb.MessageType_INSTALL_SNAPSHOT_REQ:
 		r.handleInstallSnapshot(m)
@@ -574,6 +594,37 @@ func (r *Raft) startElection() {
 	}
 }
 
+func (r *Raft) startPreVote() {
+	r.becomePreCandidate()
+
+	if len(r.prs) == 1 {
+		r.startElection()
+		return
+	}
+
+	req := &raftpb.RequestVoteRequest{
+		Term:         r.preVoteTerm,
+		CandidateId:  r.id,
+		LastLogIndex: r.raftLog.lastLogIndex(),
+		LastLogTerm:  r.raftLog.lastLogTerm(),
+	}
+	for id := range r.prs {
+		if id != r.id {
+			r.sendPreVote(id, req)
+		}
+	}
+}
+
+func (r *Raft) sendPreVote(to uint64, req *raftpb.RequestVoteRequest) {
+	r.send(&raftpb.RaftMessage{
+		From: r.id,
+		To:   to,
+		Type: raftpb.MessageType_PRE_VOTE_REQ,
+		Term: req.Term,
+		Body: &raftpb.RaftMessage_VoteReq{VoteReq: req},
+	})
+}
+
 func (r *Raft) sendRequestVote(to uint64, req *raftpb.RequestVoteRequest) {
 	r.send(&raftpb.RaftMessage{
 		From: r.id,
@@ -618,17 +669,7 @@ func (r *Raft) handleRequestVote(m *raftpb.RaftMessage) {
 		return
 	}
 
-	lastLogIndex := r.raftLog.lastLogIndex()
-	lastLogTerm := r.raftLog.lastLogTerm()
-	upToDate := func() bool {
-		if req.LastLogTerm != lastLogTerm {
-			return req.LastLogTerm > lastLogTerm
-		} else {
-			return req.LastLogIndex >= lastLogIndex
-		}
-	}
-
-	granted := upToDate()
+	granted := r.isLogUpToDate(req.LastLogTerm, req.LastLogIndex)
 	resp.VoteGranted = granted
 
 	if granted {
@@ -637,6 +678,77 @@ func (r *Raft) handleRequestVote(m *raftpb.RaftMessage) {
 	}
 
 	r.send(msg)
+}
+
+func (r *Raft) handlePreVote(m *raftpb.RaftMessage) {
+	req := m.GetVoteReq()
+	if req == nil || req.Term == 0 || req.Term != m.Term {
+		return
+	}
+	if _, ok := r.prs[m.From]; !ok {
+		return
+	}
+
+	// 仍在 Leader 的有效活动窗口内时拒绝预投票。该窗口只由 Raft tick
+	// 和合法 Leader 消息维护，不依赖上层用于线性一致性读的墙钟 Lease。
+	recentLeader := r.state == stateLeader ||
+		(r.leader_id != 0 && r.electionElapsed < r.electionTimeout)
+	granted := req.Term > r.hardState.Term &&
+		!recentLeader &&
+		r.isLogUpToDate(req.LastLogTerm, req.LastLogIndex)
+
+	r.send(&raftpb.RaftMessage{
+		From: r.id,
+		To:   m.From,
+		Type: raftpb.MessageType_PRE_VOTE_RESP,
+		Term: req.Term,
+		Body: &raftpb.RaftMessage_VoteResp{VoteResp: &raftpb.RequestVoteResponse{
+			Term:        req.Term,
+			VoteGranted: granted,
+			VoterId:     r.id,
+		}},
+	})
+}
+
+func (r *Raft) handlePreVoteResponse(m *raftpb.RaftMessage) {
+	if r.state != statePreCandidate || m.Term != r.preVoteTerm {
+		return
+	}
+	resp := m.GetVoteResp()
+	if resp == nil || resp.Term != r.preVoteTerm {
+		return
+	}
+	if _, ok := r.prs[m.From]; !ok {
+		return
+	}
+	r.votes[m.From] = resp.VoteGranted
+
+	granted, rejected := r.tallyVotes()
+	majority := len(r.prs)/2 + 1
+	if granted >= majority {
+		r.startElection()
+	} else if rejected >= majority {
+		r.becomeFollower(r.hardState.Term, 0)
+	}
+}
+
+func (r *Raft) isLogUpToDate(lastLogTerm, lastLogIndex uint64) bool {
+	localTerm := r.raftLog.lastLogTerm()
+	if lastLogTerm != localTerm {
+		return lastLogTerm > localTerm
+	}
+	return lastLogIndex >= r.raftLog.lastLogIndex()
+}
+
+func (r *Raft) tallyVotes() (granted, rejected int) {
+	for _, vote := range r.votes {
+		if vote {
+			granted++
+		} else {
+			rejected++
+		}
+	}
+	return granted, rejected
 }
 
 func (r *Raft) handleRequestVoteResponse(m *raftpb.RaftMessage) {
@@ -651,14 +763,7 @@ func (r *Raft) handleRequestVoteResponse(m *raftpb.RaftMessage) {
 	resp := m.Body.(*raftpb.RaftMessage_VoteResp).VoteResp
 	r.votes[m.From] = resp.VoteGranted
 
-	granted, rejected := 0, 0
-	for _, v := range r.votes {
-		if v {
-			granted++
-		} else {
-			rejected++
-		}
-	}
+	granted, rejected := r.tallyVotes()
 
 	maj := len(r.prs)/2 + 1
 	if granted >= maj {

@@ -45,8 +45,11 @@ func TestRawNodeCampaignMultiNode(t *testing.T) {
 	rn.Campaign()
 	rd := rn.Ready()
 	require.NotNil(t, rd.SoftState)
-	assert.True(t, rd.RaftState == stateCandidate, "expected Candidate, got %s", rd.RaftState.str())
+	assert.True(t, rd.RaftState == statePreCandidate, "expected PreCandidate, got %s", rd.RaftState.str())
 	assert.NotEmpty(t, rd.Messages)
+	for _, msg := range rd.Messages {
+		assert.Equal(t, raftpb.MessageType_PRE_VOTE_REQ, msg.Type)
+	}
 
 	rn.Advance(&rd)
 	assert.False(t, rn.HasReady())

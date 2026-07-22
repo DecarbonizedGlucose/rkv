@@ -62,6 +62,40 @@ func assertState(t *testing.T, r *Raft, expected stateType) {
 	}
 }
 
+// electWithVoter drives both phases of an election using one remote vote.
+// It is sufficient for the two- and three-node test clusters used below.
+func electWithVoter(t *testing.T, candidate, voter *Raft) {
+	t.Helper()
+	require.NoError(t, candidate.step(&raftpb.RaftMessage{Type: raftpb.MessageType_HUP}))
+	assertState(t, candidate, statePreCandidate)
+
+	var preVote *raftpb.RaftMessage
+	for _, msg := range readMessages(candidate) {
+		if msg.Type == raftpb.MessageType_PRE_VOTE_REQ && msg.To == voter.id {
+			preVote = msg
+		}
+	}
+	require.NotNil(t, preVote)
+	require.NoError(t, voter.step(preVote))
+	preVoteResponses := readMessages(voter)
+	require.Len(t, preVoteResponses, 1)
+	require.NoError(t, candidate.step(preVoteResponses[0]))
+	assertState(t, candidate, stateCandidate)
+
+	var vote *raftpb.RaftMessage
+	for _, msg := range readMessages(candidate) {
+		if msg.Type == raftpb.MessageType_REQUEST_VOTE_REQ && msg.To == voter.id {
+			vote = msg
+		}
+	}
+	require.NotNil(t, vote)
+	require.NoError(t, voter.step(vote))
+	voteResponses := readMessages(voter)
+	require.Len(t, voteResponses, 1)
+	require.NoError(t, candidate.step(voteResponses[0]))
+	assertState(t, candidate, stateLeader)
+}
+
 // ========================================
 // Leader Election
 // ========================================
@@ -76,24 +110,8 @@ func TestSingleNodeBecomeLeader(t *testing.T) {
 func TestLeaderElection3Nodes(t *testing.T) {
 	n1 := newTestRaft(1, []uint64{1, 2, 3})
 	n2 := newTestRaft(2, []uint64{1, 2, 3})
-	n3 := newTestRaft(3, []uint64{1, 2, 3})
 
-	// n1 发起选举
-	n1.step(&raftpb.RaftMessage{Type: raftpb.MessageType_HUP})
-	msgs := readMessages(n1)
-	require.NotEmpty(t, msgs, "candidate should send vote requests")
-
-	// n2 和 n3 投赞成
-	for _, msg := range msgs {
-		switch msg.To {
-		case 2:
-			n2.step(msg)
-			n1.step(readMessages(n2)[0])
-		case 3:
-			n3.step(msg)
-			n1.step(readMessages(n3)[0])
-		}
-	}
+	electWithVoter(t, n1, n2)
 	assertState(t, n1, stateLeader)
 	assert.Equal(t, uint64(1), n1.hardState.Term)
 }
@@ -121,7 +139,7 @@ func TestLeaderElectionWithNopSteppers(t *testing.T) {
 			// n3 不存在，不回复 → n1 只有自我一票，不足多数
 		}
 	}
-	assertState(t, n1, stateCandidate)
+	assertState(t, n1, statePreCandidate)
 }
 
 func TestLeaderCycle(t *testing.T) {
@@ -130,43 +148,28 @@ func TestLeaderCycle(t *testing.T) {
 	n3 := newTestRaft(3, []uint64{1, 2, 3})
 
 	// === 阶段 1: n1 当选 Leader ===
-	n1.step(&raftpb.RaftMessage{Type: raftpb.MessageType_HUP})
-
-	// 消费 n1 发出的 vote 请求，拿到投票
-	msgs := readMessages(n1)
-	for i := 0; i < len(msgs); i++ {
-		switch msgs[i].To {
-		case 2:
-			n2.step(msgs[i])
-			n1.step(readMessages(n2)[0])
-		case 3:
-			n3.step(msgs[i])
-			n1.step(readMessages(n3)[0])
+	electWithVoter(t, n1, n3)
+	// 让 n2 观察到 term 1 并复制 no-op，随后模拟它与 Leader 失联直到超时。
+	for _, msg := range readMessages(n1) {
+		if msg.Type == raftpb.MessageType_APPEND_REQ && msg.To == n2.id {
+			require.NoError(t, n2.step(msg))
+			_ = readMessages(n2)
 		}
 	}
-	// consume becomeLeader heartbeat
-	_ = readMessages(n1)
+	n2.electionElapsed = n2.electionTimeout
 	assertState(t, n1, stateLeader)
 
-	// === 阶段 2: n2 发起选举，n1 退位 ===
-	n2.step(&raftpb.RaftMessage{Type: raftpb.MessageType_HUP})
-	assertState(t, n2, stateCandidate)
+	// === 阶段 2: n2 通过 n3 的预投票和正式投票当选 ===
+	electWithVoter(t, n2, n3)
 	assert.Equal(t, n1.hardState.Term+1, n2.hardState.Term)
 
-	// n2 发 vote 给 n1 和 n3
-	msgs = readMessages(n2)
-	for i := 0; i < len(msgs); i++ {
-		switch msgs[i].To {
-		case 1:
-			n1.step(msgs[i]) // n1 收到高 term vote → 降级
-			n2.step(readMessages(n1)[0])
-		case 3:
-			n3.step(msgs[i])
-			n2.step(readMessages(n3)[0])
+	// n1 收到新 Leader 的高 term Append 后退位。
+	for _, msg := range readMessages(n2) {
+		if msg.Type == raftpb.MessageType_APPEND_REQ && msg.To == n1.id {
+			require.NoError(t, n1.step(msg))
+			break
 		}
 	}
-	// consume becomeLeader heartbeat
-	_ = readMessages(n2)
 
 	assertState(t, n2, stateLeader)
 	assertState(t, n1, stateFollower)
@@ -178,16 +181,12 @@ func TestFollowerStepdownOnHigherTerm(t *testing.T) {
 	n2 := newTestRaft(2, []uint64{1, 2})
 
 	// n1 is Leader at term 1
-	n1.step(&raftpb.RaftMessage{Type: raftpb.MessageType_HUP})
-	for _, m := range readMessages(n1) {
-		n2.step(m)
-		n1.step(readMessages(n2)[0])
-	}
+	electWithVoter(t, n1, n2)
 	require.True(t, n1.state == stateLeader, "n1 should be Leader after election, got %s", n1.state.str())
 	require.Equal(t, uint64(1), n1.hardState.Term)
 
-	// n2 campaigns at term 2, sends vote to n1
-	n2.step(&raftpb.RaftMessage{Type: raftpb.MessageType_HUP})
+	// 构造正式的高 term 选举；PreVote 自身不能让 Leader 降级。
+	n2.startElection()
 	msgs := readMessages(n2)
 	for _, m := range msgs {
 		if m.To == 1 {
@@ -197,6 +196,138 @@ func TestFollowerStepdownOnHigherTerm(t *testing.T) {
 
 	assert.True(t, n1.state == stateFollower, "expected Follower, got %s", n1.state.str())
 	assert.Equal(t, uint64(2), n1.hardState.Term)
+}
+
+func TestPreVoteDoesNotChangeHardState(t *testing.T) {
+	r := newTestRaft(1, []uint64{1, 2, 3})
+	r.hardState.Term = 5
+	r.hardState.Vote = 3
+
+	require.NoError(t, r.step(&raftpb.RaftMessage{Type: raftpb.MessageType_HUP}))
+	assertState(t, r, statePreCandidate)
+	assert.Equal(t, uint64(5), r.hardState.Term)
+	assert.Equal(t, uint64(3), r.hardState.Vote)
+	assert.Equal(t, uint64(6), r.preVoteTerm)
+
+	for _, msg := range readMessages(r) {
+		assert.Equal(t, raftpb.MessageType_PRE_VOTE_REQ, msg.Type)
+		assert.Equal(t, uint64(6), msg.Term)
+	}
+}
+
+func TestRejectedPreVoteDoesNotInflateTerm(t *testing.T) {
+	r := newTestRaft(1, []uint64{1, 2, 3})
+	r.hardState.Term = 5
+
+	for range 2 {
+		require.NoError(t, r.step(&raftpb.RaftMessage{Type: raftpb.MessageType_HUP}))
+		_ = readMessages(r)
+		for _, from := range []uint64{2, 3} {
+			require.NoError(t, r.step(&raftpb.RaftMessage{
+				From: from,
+				To:   r.id,
+				Type: raftpb.MessageType_PRE_VOTE_RESP,
+				Term: 6,
+				Body: &raftpb.RaftMessage_VoteResp{VoteResp: &raftpb.RequestVoteResponse{
+					Term: 6, VoterId: from, VoteGranted: false,
+				}},
+			}))
+		}
+		assertState(t, r, stateFollower)
+		assert.Equal(t, uint64(5), r.hardState.Term)
+	}
+}
+
+func TestLeaderPreVoteDoesNotAffectQuorumRound(t *testing.T) {
+	leader := newTestRaft(1, []uint64{1, 2, 3})
+	leader.becomeCandidate()
+	leader.becomeLeader()
+	_ = readMessages(leader)
+	require.NoError(t, leader.checkQuorum(99))
+	round := leader.quorumRound
+	term := leader.hardState.Term
+	active := len(leader.activeQuorum)
+
+	require.NoError(t, leader.step(&raftpb.RaftMessage{
+		From: 2,
+		To:   leader.id,
+		Type: raftpb.MessageType_PRE_VOTE_REQ,
+		Term: term + 1,
+		Body: &raftpb.RaftMessage_VoteReq{VoteReq: &raftpb.RequestVoteRequest{
+			Term: term + 1, CandidateId: 2,
+			LastLogIndex: leader.raftLog.lastLogIndex(),
+			LastLogTerm:  leader.raftLog.lastLogTerm(),
+		}},
+	}))
+
+	assertState(t, leader, stateLeader)
+	assert.Equal(t, term, leader.hardState.Term)
+	assert.Equal(t, round, leader.quorumRound)
+	assert.Len(t, leader.activeQuorum, active)
+	assert.Empty(t, leader.quorumConfirmed)
+
+	var response *raftpb.RaftMessage
+	for _, msg := range readMessages(leader) {
+		if msg.Type == raftpb.MessageType_PRE_VOTE_RESP {
+			response = msg
+		}
+	}
+	require.NotNil(t, response)
+	assert.False(t, response.GetVoteResp().VoteGranted)
+}
+
+func TestFollowerPreVoteHonorsLeaderActivityWindow(t *testing.T) {
+	follower := newTestRaft(2, []uint64{1, 2, 3})
+	follower.hardState.Term = 4
+	follower.leader_id = 1
+	follower.electionElapsed = 0
+	req := &raftpb.RaftMessage{
+		From: 3,
+		To:   follower.id,
+		Type: raftpb.MessageType_PRE_VOTE_REQ,
+		Term: 5,
+		Body: &raftpb.RaftMessage_VoteReq{VoteReq: &raftpb.RequestVoteRequest{
+			Term: 5, CandidateId: 3,
+			LastLogIndex: follower.raftLog.lastLogIndex(),
+			LastLogTerm:  follower.raftLog.lastLogTerm(),
+		}},
+	}
+
+	require.NoError(t, follower.step(req))
+	responses := readMessages(follower)
+	require.Len(t, responses, 1)
+	assert.False(t, responses[0].GetVoteResp().VoteGranted)
+	assert.Equal(t, uint64(4), follower.hardState.Term)
+	assert.Equal(t, uint64(1), follower.leader_id)
+
+	follower.electionElapsed = follower.electionTimeout
+	require.NoError(t, follower.step(req))
+	responses = readMessages(follower)
+	require.Len(t, responses, 1)
+	assert.True(t, responses[0].GetVoteResp().VoteGranted)
+	assert.Equal(t, uint64(4), follower.hardState.Term)
+	assert.Equal(t, uint64(1), follower.leader_id)
+}
+
+func TestPreVoteRejectsStaleLogWithoutChangingReceiver(t *testing.T) {
+	receiver := newTestRaft(2, []uint64{1, 2})
+	receiver.hardState.Term = 3
+	receiver.raftLog.append(makeEntry(1, 3), makeEntry(2, 3))
+
+	require.NoError(t, receiver.step(&raftpb.RaftMessage{
+		From: 1,
+		To:   2,
+		Type: raftpb.MessageType_PRE_VOTE_REQ,
+		Term: 4,
+		Body: &raftpb.RaftMessage_VoteReq{VoteReq: &raftpb.RequestVoteRequest{
+			Term: 4, CandidateId: 1, LastLogIndex: 9, LastLogTerm: 2,
+		}},
+	}))
+	responses := readMessages(receiver)
+	require.Len(t, responses, 1)
+	assert.False(t, responses[0].GetVoteResp().VoteGranted)
+	assertState(t, receiver, stateFollower)
+	assert.Equal(t, uint64(3), receiver.hardState.Term)
 }
 
 func TestQuorumCheckIgnoresStaleRound(t *testing.T) {
@@ -412,14 +543,7 @@ func TestLogReplicationBasic(t *testing.T) {
 	n2 := newTestRaft(2, []uint64{1, 2, 3})
 
 	// n1 当选
-	n1.step(&raftpb.RaftMessage{Type: raftpb.MessageType_HUP})
-	msgs := readMessages(n1)
-	for _, m := range msgs {
-		if m.To == 2 {
-			n2.step(m)
-			n1.step(readMessages(n2)[0])
-		}
-	}
+	electWithVoter(t, n1, n2)
 	require.True(t, n1.state == stateLeader, "n1 should be Leader")
 
 	// Propose
@@ -439,13 +563,7 @@ func TestLogReplicationConflict(t *testing.T) {
 	n2 := newTestRaft(2, []uint64{1, 2, 3})
 
 	// n1 当选，n2 确认
-	n1.step(&raftpb.RaftMessage{Type: raftpb.MessageType_HUP})
-	for _, m := range readMessages(n1) {
-		if m.To == 2 {
-			n2.step(m)
-			n1.step(readMessages(n2)[0])
-		}
-	}
+	electWithVoter(t, n1, n2)
 	require.True(t, n1.state == stateLeader, "n1 should be Leader")
 
 	// 先 replica 两条正常 entry，n2 同步两份
@@ -508,11 +626,7 @@ func TestCommitWithHeartbeat(t *testing.T) {
 	n2 := newTestRaft(2, []uint64{1, 2, 3})
 
 	// n1 当选
-	n1.step(&raftpb.RaftMessage{Type: raftpb.MessageType_HUP})
-	for _, m := range readMessages(n1) {
-		n2.step(m)
-		n1.step(readMessages(n2)[0])
-	}
+	electWithVoter(t, n1, n2)
 
 	// Propose 并让 n2 确认
 	n1.step(&raftpb.RaftMessage{
@@ -583,19 +697,10 @@ func TestVoteOncePerTerm(t *testing.T) {
 	n1 := newTestRaft(1, []uint64{1, 2, 3})
 	n2 := newTestRaft(2, []uint64{1, 2, 3})
 
-	// n1 请求投票
-	n1.step(&raftpb.RaftMessage{Type: raftpb.MessageType_HUP})
-	msgs := readMessages(n1)
-
-	for _, m := range msgs {
-		if m.To == 2 {
-			n2.step(m)
-			resps := readMessages(n2)
-			require.Len(t, resps, 1)
-			assert.True(t, resps[0].Body.(*raftpb.RaftMessage_VoteResp).VoteResp.VoteGranted)
-			assert.Equal(t, n1.hardState.Term, n2.hardState.Vote)
-		}
-	}
+	// n1 经过预投票后正式请求投票。
+	electWithVoter(t, n1, n2)
+	assert.Equal(t, n1.hardState.Term, n2.hardState.Term)
+	assert.Equal(t, n1.id, n2.hardState.Vote)
 
 	// n3 也请求投票（同一 term），n2 应该拒绝（已投给 n1）
 	n3 := newTestRaft(3, []uint64{1, 2, 3})
@@ -612,7 +717,7 @@ func TestVoteOncePerTerm(t *testing.T) {
 		LastLogTerm:  n3.raftLog.lastLogTerm(),
 	}
 	n3.sendRequestVote(2, req)
-	msgs = readMessages(n3)
+	msgs := readMessages(n3)
 
 	for _, m := range msgs {
 		if m.To == 2 {
