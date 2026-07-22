@@ -17,7 +17,6 @@ func makeEntry(pid, rev uint64, cmd *kvpb.Command) *raftpb.Entry {
 	cmdBytes, _ := proto.Marshal(cmd)
 	op := &ProposalOperation{
 		ProposalID: pid,
-		Revision:   rev,
 		Command:    cmdBytes,
 	}
 	data, _ := MarshalProposalOperation(op)
@@ -555,7 +554,7 @@ func TestApplyInvalidCommand(t *testing.T) {
 
 	cmd := &kvpb.Command{}
 	cmdBytes, _ := proto.Marshal(cmd)
-	op := &ProposalOperation{ProposalID: 1, Revision: 1, Command: cmdBytes}
+	op := &ProposalOperation{ProposalID: 1, Command: cmdBytes}
 	data, _ := MarshalProposalOperation(op)
 
 	entry := &raftpb.Entry{Data: data}
@@ -596,7 +595,7 @@ func TestApplyIdempotent(t *testing.T) {
 
 	ikv, _ := sm.stor.Get([]byte("k1"), 0)
 	assert.Equal(t, []byte("v1"), ikv.Value)
-	assert.Equal(t, uint64(1), ikv.MRevision)
+	assert.Equal(t, uint64(2), ikv.MRevision)
 }
 
 func TestSnapshotAndRestore(t *testing.T) {

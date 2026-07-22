@@ -234,13 +234,8 @@ func (s *KVServer) proposeWrite(ctx context.Context, cmd *kvpb.Command) (*kvpb.R
 		log.Printf("KVServer: marshal command: %v", err)
 		return nil, status.Error(codes.Internal, "internal error")
 	}
-	// revision 在所有可能失败的准备工作（proto.Marshal）之后分配，
-	// 避免浪费。此点之后的 gob 编码（marshalProposalOperation）永不失败，
-	// n.Propose 失败产生的 revision 缺口对 BadgerDB 无害（版本只需单调）。
-	rev := s.revMgr.Next()
 	op := &ProposalOperation{
 		ProposalID: pid,
-		Revision:   rev,
 		Command:    cmdBytes,
 	}
 	data, err := MarshalProposalOperation(op)

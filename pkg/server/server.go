@@ -108,10 +108,8 @@ func NewServer(ctx context.Context, o *option.Option) (*Server, error) {
 		if err != nil {
 			return err
 		}
-		rev := s.revMgr.Next()
 		op := &kv.ProposalOperation{
 			ProposalID: s.pidMgr.Next(),
-			Revision:   rev,
 			Command:    cmdBytes,
 		}
 		data, err := kv.MarshalProposalOperation(op)

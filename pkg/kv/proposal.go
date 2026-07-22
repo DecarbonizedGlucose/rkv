@@ -24,7 +24,6 @@ func (m *ProposalIDManager) Peek() uint64 {
 
 type ProposalOperation struct {
 	ProposalID uint64
-	Revision   uint64
 	Command    []byte // proto.Marshal'ed *kvpb.Command
 }
 

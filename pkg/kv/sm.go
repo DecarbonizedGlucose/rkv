@@ -39,8 +39,7 @@ type LeaseHandler interface {
 // 已提交的日志条目并维护 KV 状态。
 //
 // 只有写操作会经过 Raft 提交并应用到状态机。
-// Apply 不使用 RevisionManager.Next()，revision
-// 由 Leader 预分配并编码在 proposalOperation 中。
+// Apply 按确定性日志顺序通过 RevisionManager.Next() 分配 revision。
 type StateMachine struct {
 	stor   storage.Storage
 	revMgr *RevisionManager
@@ -63,7 +62,7 @@ func (sm *StateMachine) Apply(entries []*raftpb.Entry) (results []raftstore.Appl
 		if err != nil {
 			return nil, raftstore.ErrApplyCorrupted
 		}
-		rev := op.Revision
+		rev := sm.revMgr.Next()
 		cmd, err := DeserializeCommand(op.Command)
 		if err != nil {
 			return nil, raftstore.ErrApplyCorrupted

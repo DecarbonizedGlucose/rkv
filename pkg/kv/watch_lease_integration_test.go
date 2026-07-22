@@ -49,10 +49,8 @@ func newFixture(t *testing.T) (*fixture, func()) {
 		if err != nil {
 			return err
 		}
-		rev := revMgr.Next()
 		op := &kv.ProposalOperation{
 			ProposalID: 0,
-			Revision:   rev,
 			Command:    cmdBytes,
 		}
 		data, err := kv.MarshalProposalOperation(op)
@@ -380,10 +378,8 @@ func (fx *fixture) proposeCommand(cmd *kvpb.Command) (*kvpb.Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	rev := fx.revMgr.Next()
 	op := &kv.ProposalOperation{
 		ProposalID: 0,
-		Revision:   rev,
 		Command:    cmdBytes,
 	}
 	data, err := kv.MarshalProposalOperation(op)
