@@ -152,7 +152,7 @@ func TestNodeStartAndBecomeLeader(t *testing.T) {
 		return n.LeaderID() == 1
 	}, 2*time.Second, 50*time.Millisecond, "single node should become Leader")
 
-	result, err := n.Propose([]byte{0}, 0)
+	result, err := n.Propose(context.Background(), []byte{0}, 0)
 	require.NoError(t, err)
 	assert.Equal(t, []byte{0}, result)
 }
@@ -333,7 +333,7 @@ func TestNodeProposeAndApply(t *testing.T) {
 		return n.LeaderID() == 1
 	}, 2*time.Second, 50*time.Millisecond)
 
-	result, err := n.Propose([]byte("hello"), 0)
+	result, err := n.Propose(context.Background(), []byte("hello"), 0)
 	require.NoError(t, err)
 	assert.Equal(t, []byte("hello"), result)
 
@@ -352,7 +352,7 @@ func TestNodeProposeNotLeader(t *testing.T) {
 	defer cleanup()
 
 	require.Eventually(t, func() bool {
-		_, err := n.Propose([]byte("x"), 0)
+		_, err := n.Propose(context.Background(), []byte("x"), 0)
 		return errors.Is(err, raft.ErrNotLeader)
 	}, 2*time.Second, 50*time.Millisecond, "non-leader should reject propose with ErrNotLeader")
 }
@@ -365,7 +365,7 @@ func TestNodeStop(t *testing.T) {
 		n.Stop()
 	})
 
-	_, err := n.Propose([]byte("x"), 0)
+	_, err := n.Propose(context.Background(), []byte("x"), 0)
 	assert.ErrorIs(t, err, raftstore.ErrStopped)
 }
 
@@ -385,7 +385,7 @@ func TestNodeMultipleProposes(t *testing.T) {
 	}, 2*time.Second, 50*time.Millisecond)
 
 	for i := 0; i < 5; i++ {
-		result, err := n.Propose([]byte{byte(i)}, uint64(i))
+		result, err := n.Propose(context.Background(), []byte{byte(i)}, uint64(i))
 		require.NoError(t, err)
 		assert.Equal(t, []byte{byte(i)}, result)
 	}

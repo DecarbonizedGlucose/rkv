@@ -215,7 +215,7 @@ func initialReadRound() uint64 {
 // 若当前节点不是 Leader 则返回 ErrNotLeader。
 //
 // 返回的 []byte 是 proposalResult marshalled 后的结果。
-func (n *Node) Propose(data []byte, proposalID uint64) ([]byte, error) {
+func (n *Node) Propose(ctx context.Context, data []byte, proposalID uint64) ([]byte, error) {
 	p := &proposal{
 		data:       data,
 		proposalID: proposalID,
@@ -225,6 +225,8 @@ func (n *Node) Propose(data []byte, proposalID uint64) ([]byte, error) {
 
 	select {
 	case n.propCh <- p:
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	case <-n.stopCh:
 		return nil, ErrStopped
 	}
@@ -234,6 +236,8 @@ func (n *Node) Propose(data []byte, proposalID uint64) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	case <-n.stopCh:
 		return nil, ErrStopped
 	}
@@ -241,6 +245,8 @@ func (n *Node) Propose(data []byte, proposalID uint64) ([]byte, error) {
 	select {
 	case result := <-p.resultCh:
 		return result, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	case <-n.stopCh:
 		return nil, ErrStopped
 	}

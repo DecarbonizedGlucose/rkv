@@ -243,12 +243,15 @@ func (s *KVServer) proposeWrite(ctx context.Context, cmd *kvpb.Command) (*kvpb.R
 		log.Printf("KVServer: marshal proposal operation: %v", err)
 		return nil, status.Error(codes.Internal, "internal error")
 	}
-	resultBytes, err := s.node.Propose(data, pid) // 日志真正被应用
+	resultBytes, err := s.node.Propose(ctx, data, pid) // 日志真正被应用
 	if err != nil {
 		if err == raftstore.ErrNotLeader {
 			log.Println("KVServer: propose rejected, not leader")
 			grpc.SetTrailer(ctx, metadata.Pairs("leader-id", fmt.Sprintf("%d", s.node.LeaderID())))
 			return nil, status.Error(codes.FailedPrecondition, "not leader")
+		}
+		if ctx.Err() != nil {
+			return nil, status.FromContextError(ctx.Err()).Err()
 		}
 		log.Printf("KVServer: propose: %v", err)
 		return nil, status.Error(codes.Internal, "internal error")

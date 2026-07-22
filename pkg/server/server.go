@@ -116,7 +116,7 @@ func NewServer(ctx context.Context, o *option.Option) (*Server, error) {
 		if err != nil {
 			return err
 		}
-		_, err = node.Propose(data, op.ProposalID)
+		_, err = node.Propose(context.Background(), data, op.ProposalID)
 		return err
 	}
 
