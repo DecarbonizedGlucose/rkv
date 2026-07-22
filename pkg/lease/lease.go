@@ -2,6 +2,7 @@ package lease
 
 import (
 	"bytes"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -13,9 +14,10 @@ import (
 // Lease 表示一个存活中的租约。
 type Lease struct {
 	ID      int64
-	TTL     int64    // 秒
-	Keys    [][]byte // 关联的 key 列表
-	timerID uint64   // TimeWheel 任务 ID，0 表示未调度
+	TTL     int64     // 相对时长（秒）
+	Keys    [][]byte  // 关联的 key 列表
+	expiry  time.Time // 本地单调时钟截止时间，不跨节点复制
+	timerID uint64    // TimeWheel 任务 ID，0 表示未调度
 }
 
 // LeaseManager 管理所有 Lease 的生命周期：创建、续约、撤销和过期。
@@ -53,6 +55,9 @@ func NewLeaseManager(tw *TimeWheel, node *raftstore.Node, proposeFn func(*kvpb.C
 
 // 新建租约，id=0 表示由系统分配。本函数是 gRPC handler。
 func (lm *LeaseManager) LeaseGrant(id, ttl int64) (int64, error) {
+	if ttl <= 0 {
+		return 0, errors.New("lease ttl must be positive")
+	}
 	if id == 0 {
 		id = lm.nextID.Add(1)
 	}
@@ -98,7 +103,9 @@ func (lm *LeaseManager) renew(id int64) (int64, error) {
 		return 0, ErrLeaseNotFound
 	}
 	lm.tw.Cancel(lease.timerID)
-	lease.timerID = lm.tw.Add(time.Duration(lease.TTL)*time.Second, func() {
+	d := time.Duration(lease.TTL) * time.Second
+	lease.expiry = time.Now().Add(d)
+	lease.timerID = lm.tw.Add(d, func() {
 		lm.onExpire(id)
 	})
 	return lease.TTL, nil
@@ -108,17 +115,49 @@ func (lm *LeaseManager) renew(id int64) (int64, error) {
 
 // Grant 创建一个新租约，返回租约 ID。TTL 单位为秒。
 func (lm *LeaseManager) Grant(leaseID int64, ttl int64) {
+	// 推进 nextID，防止易主后新 Leader 分配出重复的 LeaseID。
+	for {
+		cur := lm.nextID.Load()
+		if leaseID <= cur || lm.nextID.CompareAndSwap(cur, leaseID) {
+			break
+		}
+	}
+
 	lm.mu.Lock()
 	defer lm.mu.Unlock()
 
-	l := &Lease{
-		ID:  leaseID,
-		TTL: ttl,
+	if old, ok := lm.leases[leaseID]; ok {
+		lm.tw.Cancel(old.timerID)
 	}
-	l.timerID = lm.tw.Add(time.Duration(ttl)*time.Second, func() {
+
+	d := time.Duration(ttl) * time.Second
+	l := &Lease{
+		ID:     leaseID,
+		TTL:    ttl,
+		expiry: time.Now().Add(d),
+	}
+	l.timerID = lm.tw.Add(d, func() {
 		lm.onExpire(leaseID)
 	})
 	lm.leases[leaseID] = l
+}
+
+// RescheduleAll 在节点当选为新 Leader 时调用，按各自 TTL 用本地单调时钟
+// 重新调度所有活跃租约，避免易主后旧 Follower 定时器失效或提前误删。
+func (lm *LeaseManager) RescheduleAll() {
+	lm.mu.Lock()
+	defer lm.mu.Unlock()
+
+	now := time.Now()
+	for id, l := range lm.leases {
+		lm.tw.Cancel(l.timerID)
+		d := time.Duration(l.TTL) * time.Second
+		l.expiry = now.Add(d)
+		leaseID := id
+		l.timerID = lm.tw.Add(d, func() {
+			lm.onExpire(leaseID)
+		})
+	}
 }
 
 // Revoke 撤销一个租约，返回要删除的关联 key。
@@ -167,6 +206,9 @@ func (lm *LeaseManager) Detach(leaseID int64, key []byte) {
 
 // onExpire 是租约过期的回调函数，在 TimeWheel 的 tick goroutine 中被调用。
 func (lm *LeaseManager) onExpire(leaseID int64) {
+	if !lm.isLeaderFn() {
+		return
+	}
 	lm.mu.Lock()
 	_, ok := lm.leases[leaseID]
 	lm.mu.Unlock()

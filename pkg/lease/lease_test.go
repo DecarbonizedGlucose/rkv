@@ -187,6 +187,7 @@ func TestDetachUnknownLeaseNoPanic(t *testing.T) {
 func TestLeaseGrantAutoID(t *testing.T) {
 	lm, capt, cleanup := newTestLM(t)
 	defer cleanup()
+	lm.isLeaderFn = func() bool { return true }
 
 	id, err := lm.LeaseGrant(0, 30)
 
@@ -205,6 +206,7 @@ func TestLeaseGrantAutoID(t *testing.T) {
 func TestLeaseGrantCustomID(t *testing.T) {
 	lm, capt, cleanup := newTestLM(t)
 	defer cleanup()
+	lm.isLeaderFn = func() bool { return true }
 
 	id, err := lm.LeaseGrant(42, 60)
 
@@ -233,6 +235,7 @@ func TestLeaseGrantIDIncrement(t *testing.T) {
 func TestLeaseRevoke(t *testing.T) {
 	lm, capt, cleanup := newTestLM(t)
 	defer cleanup()
+	lm.isLeaderFn = func() bool { return true }
 
 	err := lm.LeaseRevoke(5)
 	require.NoError(t, err)
@@ -251,6 +254,7 @@ func TestLeaseRevoke(t *testing.T) {
 func TestOnExpireProposesLeaseRevoke(t *testing.T) {
 	lm, capt, cleanup := newTestLM(t)
 	defer cleanup()
+	lm.isLeaderFn = func() bool { return true }
 
 	// Grant to create the lease (needed for onExpire to find it)
 	lm.Grant(3, 1)
@@ -266,6 +270,7 @@ func TestOnExpireProposesLeaseRevoke(t *testing.T) {
 func TestOnExpireUnknownLeaseNoProposal(t *testing.T) {
 	lm, capt, cleanup := newTestLM(t)
 	defer cleanup()
+	lm.isLeaderFn = func() bool { return true }
 
 	before := capt.len()
 	lm.onExpire(999)
@@ -332,6 +337,7 @@ func TestOnExpireKeepsLeaseUntilRevoked(t *testing.T) {
 func TestLeaseLifecycle(t *testing.T) {
 	lm, capt, cleanup := newTestLM(t)
 	defer cleanup()
+	lm.isLeaderFn = func() bool { return true }
 
 	// 1. Grant via Raft → apply Grant
 	lm.Grant(1, 30)
@@ -357,6 +363,7 @@ func TestLeaseLifecycle(t *testing.T) {
 func TestLeaseGrantRevokeViaProposeFn(t *testing.T) {
 	lm, capt, cleanup := newTestLM(t)
 	defer cleanup()
+	lm.isLeaderFn = func() bool { return true }
 
 	// Simulate: client calls LeaseGrant → proposeFn → Raft → apply Grant
 	_, err := lm.LeaseGrant(0, 30)
@@ -454,6 +461,7 @@ func TestKeepAliveLeaseNotFoundAsLeader(t *testing.T) {
 func TestRenewContract(t *testing.T) {
 	lm, capt, cleanup := newTestLM(t)
 	defer cleanup()
+	lm.isLeaderFn = func() bool { return true }
 
 	lm.Grant(5, 10)
 
