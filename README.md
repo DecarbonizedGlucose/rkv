@@ -106,3 +106,14 @@ make test-node      # 需要 grpcurl
 make test-cluster
 make check
 ```
+
+## Benchmark
+
+环境：Linux (amd64), Intel Core Ultra 5 338H, 本地回环 (`127.0.0.1`), `ghz` 50 并发。
+
+| 模式 | 操作 | 请求数 | QPS | P50 延迟 | P99 延迟 | 成功率 |
+|---|---|---|---|---|---|---|
+| 单节点 | `Put` | 10,000 | 12,083 | 3.97 ms | 5.03 ms | 100% |
+| 单节点 | `Get` (Leader Lease) | 20,000 | 48,828 | 0.66 ms | 1.75 ms | 100% |
+| 3 节点集群 | `Put` (多数派复制) | 10,000 | 11,796 | 4.06 ms | 5.43 ms | 100% |
+| 3 节点集群 | `Get` (Leader Lease) | 20,000 | 49,474 | 0.67 ms | 1.77 ms | 100% |
